@@ -1,0 +1,102 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 40 38% 97%;
+    --foreground: 160 26% 11%;
+    --card: 0 0% 100%;
+    --card-foreground: 160 26% 11%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 160 26% 11%;
+    --primary: 160 62% 16%;
+    --primary-foreground: 40 40% 97%;
+    --secondary: 150 16% 93%;
+    --secondary-foreground: 160 26% 15%;
+    --muted: 40 20% 94%;
+    --muted-foreground: 160 7% 40%;
+    --accent: 34 78% 60%;
+    --accent-foreground: 160 30% 12%;
+    --destructive: 6 68% 46%;
+    --destructive-foreground: 40 40% 97%;
+    --border: 40 13% 88%;
+    --input: 40 13% 88%;
+    --ring: 160 62% 16%;
+    --chart-1: 160 55% 30%;
+    --chart-2: 34 78% 60%;
+    --chart-3: 197 37% 24%;
+    --chart-4: 43 74% 66%;
+    --chart-5: 27 87% 67%;
+    --radius: 1rem;
+    --font-heading: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+    --font-body: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+    --font-display: "Instrument Serif", ui-serif, Georgia, serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    --sidebar-background: 40 38% 97%;
+    --sidebar-foreground: 160 26% 15%;
+    --sidebar-primary: 160 62% 16%;
+    --sidebar-primary-foreground: 40 40% 97%;
+    --sidebar-accent: 40 20% 94%;
+    --sidebar-accent-foreground: 160 26% 15%;
+    --sidebar-border: 40 13% 88%;
+    --sidebar-ring: 160 62% 16%;
+  }
+
+  .dark {
+    --background: 160 22% 8%;
+    --foreground: 40 30% 96%;
+    --card: 160 20% 11%;
+    --card-foreground: 40 30% 96%;
+    --popover: 160 20% 11%;
+    --popover-foreground: 40 30% 96%;
+    --primary: 152 45% 55%;
+    --primary-foreground: 160 30% 10%;
+    --secondary: 160 14% 18%;
+    --secondary-foreground: 40 30% 96%;
+    --muted: 160 14% 18%;
+    --muted-foreground: 40 12% 66%;
+    --accent: 34 78% 60%;
+    --accent-foreground: 160 30% 10%;
+    --destructive: 6 60% 40%;
+    --destructive-foreground: 40 30% 96%;
+    --border: 160 12% 20%;
+    --input: 160 12% 20%;
+    --ring: 152 45% 55%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    @apply bg-background text-foreground font-body antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection {
+    background-color: hsl(var(--primary) / 0.15);
+  }
+}
+
+/* Leaflet stays below the sticky header */
+.leaflet-container {
+  z-index: 0;
+  font-family: var(--font-body);
+  background-color: hsl(var(--muted));
+}
+
+.leaflet-popup-content-wrapper {
+  border-radius: 14px;
+}
+
+.leaflet-popup-content {
+  margin: 12px 14px;
+  font-size: 13px;
+}
