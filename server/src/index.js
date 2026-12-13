@@ -1,10 +1,13 @@
 import express from 'express';
 import cors from 'cors';
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
 import 'dotenv/config';
 import { query, queryOne } from './db.js';
 import { signToken, hashPassword, verifyPassword, requireAuth, requireAdmin } from './auth.js';
 
 const app = express();
+app.use(helmet());
 app.use(express.json({ limit: '100kb' }));
 app.use(
   cors({
@@ -16,13 +19,35 @@ app.use(
 
 const h = (fn) => (req, res, next) => fn(req, res, next).catch(next);
 
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'Trop de tentatives, réessayez plus tard' },
+});
+
+const reportLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 20,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'Trop de signalements, réessayez plus tard' },
+});
+
 const STATUTS = ['en stock', 'stock faible', 'rupture'];
 const REPORT_TYPES = ['stock_incorrect', 'pharmacie_fermee', 'coordonnees_incorrectes', 'autre'];
 
 const num = (v) => (v === null || v === undefined ? null : Number(v));
 
+const idParam = (v) => {
+  const n = Number(v);
+  return Number.isInteger(n) && n > 0 ? n : null;
+};
+
 function publicPharmacy(row) {
-  return { ...row, latitude: num(row.latitude), longitude: num(row.longitude) };
+  const { owner_email, ...rest } = row;
+  return { ...rest, latitude: num(row.latitude), longitude: num(row.longitude) };
 }
 
 function publicLine(row) {
@@ -33,7 +58,7 @@ function publicLine(row) {
 app.get('/api/health', (req, res) => res.json({ ok: true }));
 
 // ---------- Auth ----------
-app.post('/api/auth/register', h(async (req, res) => {
+app.post('/api/auth/register', authLimiter, h(async (req, res) => {
   const email = String(req.body.email || '').trim().toLowerCase();
   const password = String(req.body.password || '');
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
@@ -53,7 +78,7 @@ app.post('/api/auth/register', h(async (req, res) => {
   res.status(201).json({ token: signToken(user), user });
 }));
 
-app.post('/api/auth/login', h(async (req, res) => {
+app.post('/api/auth/login', authLimiter, h(async (req, res) => {
   const email = String(req.body.email || '').trim().toLowerCase();
   const password = String(req.body.password || '');
   const row = await queryOne('SELECT * FROM users WHERE email = ?', [email]);
@@ -99,7 +124,8 @@ app.get('/api/public/medicines', h(async (req, res) => {
 }));
 
 app.get('/api/public/pharmacies/:id', h(async (req, res) => {
-  const id = Number(req.params.id);
+  const id = idParam(req.params.id);
+  if (!id) return res.status(404).json({ error: 'Pharmacie introuvable' });
   const pharmacy = await queryOne(
     'SELECT * FROM pharmacies WHERE id = ? AND est_valide = 1',
     [id]
@@ -127,23 +153,36 @@ app.get('/api/public/pharmacies/:id', h(async (req, res) => {
 }));
 
 app.get('/api/public/pharmacies/:id/stock', h(async (req, res) => {
-  const rows = await query('SELECT * FROM pharmacy_medicines WHERE pharmacy_id = ?', [
-    Number(req.params.id),
-  ]);
+  const id = idParam(req.params.id);
+  if (!id) return res.json([]);
+  const rows = await query(
+    `SELECT pm.* FROM pharmacy_medicines pm
+     JOIN pharmacies p ON p.id = pm.pharmacy_id
+     WHERE pm.pharmacy_id = ? AND p.est_valide = 1`,
+    [id]
+  );
   res.json(rows.map(publicLine));
 }));
 
 app.get('/api/public/medicines/:id/stock', h(async (req, res) => {
-  const rows = await query('SELECT * FROM pharmacy_medicines WHERE medicine_id = ?', [
-    Number(req.params.id),
-  ]);
+  const id = idParam(req.params.id);
+  if (!id) return res.json([]);
+  const rows = await query(
+    `SELECT pm.* FROM pharmacy_medicines pm
+     JOIN pharmacies p ON p.id = pm.pharmacy_id
+     WHERE pm.medicine_id = ? AND p.est_valide = 1`,
+    [id]
+  );
   res.json(rows.map(publicLine));
 }));
 
 // ---------- Reports ----------
-app.post('/api/reports', h(async (req, res) => {
-  const pharmacyId = Number(req.body.pharmacy_id);
-  const medicineId = req.body.medicine_id ? Number(req.body.medicine_id) : null;
+app.post('/api/reports', reportLimiter, h(async (req, res) => {
+  const pharmacyId = idParam(req.body.pharmacy_id);
+  const medicineId = req.body.medicine_id ? idParam(req.body.medicine_id) : null;
+  if (req.body.medicine_id && medicineId === null) {
+    return res.status(400).json({ error: 'Médicament invalide' });
+  }
   const type = String(req.body.type || '').trim();
   const commentaire = String(req.body.commentaire || '').trim().slice(0, 500);
 
@@ -257,7 +296,7 @@ app.post('/api/pharmacist/stock', requireAuth, h(async (req, res) => {
   const toNum = (v) => {
     if (v === null || v === undefined || v === '') return null;
     const n = Number(v);
-    return Number.isFinite(n) && n >= 0 ? n : undefined;
+    return Number.isFinite(n) && n >= 0 && n <= 9999999999.99 ? n : undefined;
   };
   const quantite = toNum(req.body.quantite);
   const prix = toNum(req.body.prix);
@@ -281,8 +320,9 @@ app.post('/api/pharmacist/stock', requireAuth, h(async (req, res) => {
 }));
 
 app.post('/api/admin/assign', requireAuth, requireAdmin, h(async (req, res) => {
-  const pharmacyId = Number(req.body.pharmacy_id);
+  const pharmacyId = idParam(req.body.pharmacy_id);
   const target = String(req.body.email || '').trim().toLowerCase();
+  if (!pharmacyId) return res.status(400).json({ error: 'Pharmacie invalide' });
   const pharmacy = await queryOne('SELECT id FROM pharmacies WHERE id = ?', [pharmacyId]);
   if (!pharmacy) return res.status(404).json({ error: 'Pharmacie introuvable' });
   if (!target.includes('@') || target.length < 5) {
@@ -294,8 +334,11 @@ app.post('/api/admin/assign', requireAuth, requireAdmin, h(async (req, res) => {
 
 // ---------- Error handling ----------
 app.use((err, req, res, next) => {
+  if (err.type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'Requête JSON invalide' });
+  }
   console.error(err);
-  res.status(500).json({ error: err.message || 'Erreur serveur' });
+  res.status(500).json({ error: 'Erreur serveur' });
 });
 
 const port = Number(process.env.PORT || 3001);

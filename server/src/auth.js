@@ -1,7 +1,13 @@
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 
-const SECRET = process.env.JWT_SECRET || 'dev-only-secret-change-me';
+const SECRET =
+  process.env.JWT_SECRET && process.env.JWT_SECRET !== 'change-me-with-a-long-random-string'
+    ? process.env.JWT_SECRET
+    : 'dev-only-secret-change-me';
+if (SECRET === 'dev-only-secret-change-me' && process.env.NODE_ENV === 'production') {
+  throw new Error('JWT_SECRET must be set to a strong random value in production');
+}
 const EXPIRES = process.env.JWT_EXPIRES_IN || '7d';
 
 export function signToken(user) {

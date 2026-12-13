@@ -22,10 +22,14 @@ export const AuthProvider = ({ children }) => {
       const { user: me } = await api.get('/auth/me');
       setUser(me);
       setIsAuthenticated(true);
-    } catch {
-      setToken(null);
-      setUser(null);
-      setIsAuthenticated(false);
+    } catch (err) {
+      // Ne déconnecter que sur un token réellement invalide, pas sur une
+      // simple panne réseau du serveur.
+      if (err?.status === 401 || err?.status === 403) {
+        setToken(null);
+        setUser(null);
+        setIsAuthenticated(false);
+      }
     } finally {
       setIsLoadingAuth(false);
       setAuthChecked(true);

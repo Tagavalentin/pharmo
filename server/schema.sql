@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS opening_hours (
   heure_fermeture VARCHAR(5) NULL,
   ferme TINYINT(1) NOT NULL DEFAULT 0,
   CONSTRAINT fk_hours_pharmacy FOREIGN KEY (pharmacy_id)
-    REFERENCES pharmacies(id) ON DELETE CASCADE
+    REFERENCES pharmacies(id) ON DELETE CASCADE,
+  INDEX idx_hours_pharmacy (pharmacy_id)
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS duty_schedules (
@@ -41,7 +42,8 @@ CREATE TABLE IF NOT EXISTS duty_schedules (
   date_debut DATE NOT NULL,
   date_fin DATE NOT NULL,
   CONSTRAINT fk_duty_pharmacy FOREIGN KEY (pharmacy_id)
-    REFERENCES pharmacies(id) ON DELETE CASCADE
+    REFERENCES pharmacies(id) ON DELETE CASCADE,
+  INDEX idx_duty_pharmacy (pharmacy_id)
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS medicines (
@@ -68,7 +70,8 @@ CREATE TABLE IF NOT EXISTS pharmacy_medicines (
   CONSTRAINT fk_pm_pharmacy FOREIGN KEY (pharmacy_id)
     REFERENCES pharmacies(id) ON DELETE CASCADE,
   CONSTRAINT fk_pm_medicine FOREIGN KEY (medicine_id)
-    REFERENCES medicines(id) ON DELETE CASCADE
+    REFERENCES medicines(id) ON DELETE CASCADE,
+  INDEX idx_pm_medicine (medicine_id)
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS reports (
