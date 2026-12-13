@@ -89,3 +89,34 @@ CREATE TABLE IF NOT EXISTS reports (
   CONSTRAINT fk_report_medicine FOREIGN KEY (medicine_id)
     REFERENCES medicines(id) ON DELETE SET NULL
 ) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS stock_history (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  pharmacy_id INT NOT NULL,
+  medicine_id INT NOT NULL,
+  statut VARCHAR(20) NOT NULL,
+  quantite DECIMAL(12,2) NULL,
+  prix DECIMAL(12,2) NULL,
+  changed_by VARCHAR(255) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_sh_pharmacy (pharmacy_id, created_at),
+  CONSTRAINT fk_sh_pharmacy FOREIGN KEY (pharmacy_id)
+    REFERENCES pharmacies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_sh_medicine FOREIGN KEY (medicine_id)
+    REFERENCES medicines(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  user_id INT NOT NULL,
+  pharmacy_id INT NULL,
+  type VARCHAR(50) NOT NULL,
+  message VARCHAR(500) NOT NULL,
+  is_read TINYINT(1) NOT NULL DEFAULT 0,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_notif_user (user_id, is_read, created_at),
+  CONSTRAINT fk_notif_user FOREIGN KEY (user_id)
+    REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_notif_pharmacy FOREIGN KEY (pharmacy_id)
+    REFERENCES pharmacies(id) ON DELETE SET NULL
+) ENGINE=InnoDB;
