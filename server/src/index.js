@@ -1,7 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import 'dotenv/config';
 import { query, queryOne } from './db.js';
 import { signToken, hashPassword, verifyPassword, requireAuth, requireAdmin } from './auth.js';
@@ -192,7 +192,7 @@ app.post('/api/reports', reportLimiter, h(async (req, res) => {
   if (!REPORT_TYPES.includes(type)) {
     return res.status(400).json({ error: 'Type de signalement invalide' });
   }
-  const pharmacy = await queryOne('SELECT id FROM pharmacies WHERE id = ?', [pharmacyId]);
+  const pharmacy = await queryOne('SELECT id, nom, owner_email FROM pharmacies WHERE id = ?', [pharmacyId]);
   if (!pharmacy) return res.status(404).json({ error: 'Pharmacie introuvable' });
   if (medicineId !== null) {
     const medicine = await queryOne('SELECT id FROM medicines WHERE id = ?', [medicineId]);
@@ -216,6 +216,11 @@ app.post('/api/reports', reportLimiter, h(async (req, res) => {
     'INSERT INTO reports (pharmacy_id, medicine_id, type, commentaire, statut) VALUES (?, ?, ?, ?, ?)',
     [pharmacyId, medicineId, type, commentaire, 'en_attente']
   );
+  await notifyByEmail(pharmacy.owner_email, {
+    type: 'report',
+    message: `Nouveau signalement « ${type} » sur ${pharmacy.nom}.`,
+    pharmacyId,
+  });
   res.status(201).json({ ok: true, id: result.insertId });
 }));
 
@@ -276,33 +281,23 @@ app.get('/api/pharmacist/pharmacies/:id/stock', requireAuth, h(async (req, res) 
   res.json(rows.map(publicLine));
 }));
 
-app.post('/api/pharmacist/stock', requireAuth, h(async (req, res) => {
-  const ctx = await loadContext(req);
-  if (!ctx) return res.status(401).json({ error: 'Compte introuvable' });
-  const { pharmacy, error } = await assertPharmacyAccess(ctx, req.body.pharmacy_id);
-  if (error) return res.status(error[0]).json({ error: error[1] });
-
-  const medicineId = Number(req.body.medicine_id);
-  const statut = String(req.body.statut || '');
-  if (!Number.isInteger(medicineId)) {
-    return res.status(400).json({ error: 'Médicament manquant' });
-  }
-  const medicine = await queryOne('SELECT id FROM medicines WHERE id = ?', [medicineId]);
-  if (!medicine) return res.status(404).json({ error: 'Médicament introuvable' });
-  if (!STATUTS.includes(statut)) {
-    return res.status(400).json({ error: 'Statut invalide' });
-  }
-
+// ---------- Stock helpers ----------
+function validateStockInput(body) {
+  const statut = String(body.statut || '');
+  if (!STATUTS.includes(statut)) return { error: 'Statut invalide' };
   const toNum = (v) => {
     if (v === null || v === undefined || v === '') return null;
     const n = Number(v);
     return Number.isFinite(n) && n >= 0 && n <= 9999999999.99 ? n : undefined;
   };
-  const quantite = toNum(req.body.quantite);
-  const prix = toNum(req.body.prix);
-  if (quantite === undefined) return res.status(400).json({ error: 'Quantité invalide' });
-  if (prix === undefined) return res.status(400).json({ error: 'Prix invalide' });
+  const quantite = toNum(body.quantite);
+  const prix = toNum(body.prix);
+  if (quantite === undefined) return { error: 'Quantité invalide' };
+  if (prix === undefined) return { error: 'Prix invalide' };
+  return { data: { statut, quantite, prix } };
+}
 
+async function upsertStockLine(pharmacyId, medicineId, data, changedBy) {
   await query(
     `INSERT INTO pharmacy_medicines
        (pharmacy_id, medicine_id, statut, quantite, prix, fiabilite, derniere_maj)
@@ -310,25 +305,261 @@ app.post('/api/pharmacist/stock', requireAuth, h(async (req, res) => {
      ON DUPLICATE KEY UPDATE
        statut = VALUES(statut), quantite = VALUES(quantite), prix = VALUES(prix),
        fiabilite = 'haute', derniere_maj = NOW()`,
-    [pharmacy.id, medicineId, statut, quantite, prix]
+    [pharmacyId, medicineId, data.statut, data.quantite, data.prix]
   );
-  const line = await queryOne(
+  await query(
+    `INSERT INTO stock_history (pharmacy_id, medicine_id, statut, quantite, prix, changed_by)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [pharmacyId, medicineId, data.statut, data.quantite, data.prix, changedBy]
+  );
+  return queryOne(
     'SELECT * FROM pharmacy_medicines WHERE pharmacy_id = ? AND medicine_id = ?',
-    [pharmacy.id, medicineId]
+    [pharmacyId, medicineId]
   );
+}
+
+async function notifyByEmail(email, { type, message, pharmacyId = null }) {
+  const target = String(email || '').trim().toLowerCase();
+  if (!target) return;
+  const user = await queryOne('SELECT id FROM users WHERE email = ?', [target]);
+  if (!user) return;
+  await query(
+    'INSERT INTO notifications (user_id, pharmacy_id, type, message) VALUES (?, ?, ?, ?)',
+    [user.id, pharmacyId, type, message]
+  );
+}
+
+const csvCell = (v) => {
+  const s = v === null || v === undefined ? '' : String(v);
+  return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+
+app.post('/api/pharmacist/stock', requireAuth, h(async (req, res) => {
+  const ctx = await loadContext(req);
+  if (!ctx) return res.status(401).json({ error: 'Compte introuvable' });
+  const { pharmacy, error } = await assertPharmacyAccess(ctx, req.body.pharmacy_id);
+  if (error) return res.status(error[0]).json({ error: error[1] });
+
+  const medicineId = idParam(req.body.medicine_id);
+  if (!medicineId) return res.status(400).json({ error: 'Médicament manquant' });
+  const medicine = await queryOne('SELECT id FROM medicines WHERE id = ?', [medicineId]);
+  if (!medicine) return res.status(404).json({ error: 'Médicament introuvable' });
+
+  const check = validateStockInput(req.body);
+  if (check.error) return res.status(400).json({ error: check.error });
+
+  const line = await upsertStockLine(pharmacy.id, medicineId, check.data, ctx.user.email);
   res.json({ line: publicLine(line) });
+}));
+
+app.post('/api/pharmacist/stock/bulk', requireAuth, h(async (req, res) => {
+  const ctx = await loadContext(req);
+  if (!ctx) return res.status(401).json({ error: 'Compte introuvable' });
+  const { pharmacy, error } = await assertPharmacyAccess(ctx, req.body.pharmacy_id);
+  if (error) return res.status(error[0]).json({ error: error[1] });
+
+  const updates = Array.isArray(req.body.updates) ? req.body.updates.slice(0, 500) : null;
+  if (!updates || updates.length === 0) {
+    return res.status(400).json({ error: 'Liste de mises à jour invalide' });
+  }
+  const validIds = new Set(
+    (await query('SELECT id FROM medicines')).map((m) => m.id)
+  );
+  // Champ vide = conserver la valeur actuelle (évite d'effacer en masse).
+  const current = new Map(
+    (await query('SELECT medicine_id, quantite, prix FROM pharmacy_medicines WHERE pharmacy_id = ?', [pharmacy.id]))
+      .map((r) => [r.medicine_id, r])
+  );
+
+  const result = { updated: 0, errors: [] };
+  for (const u of updates) {
+    const medicineId = idParam(u?.medicine_id ?? u?.id);
+    const check = validateStockInput(u || {});
+    if (!medicineId || !validIds.has(medicineId) || check.error) {
+      result.errors.push({
+        medicine_id: u?.medicine_id ?? u?.id ?? null,
+        error: check.error || 'Médicament invalide',
+      });
+      continue;
+    }
+    const keep = current.get(medicineId);
+    const merged = { ...check.data };
+    if ((u?.quantite === '' || u?.quantite === undefined || u?.quantite === null) && keep) {
+      merged.quantite = num(keep.quantite);
+    }
+    if ((u?.prix === '' || u?.prix === undefined || u?.prix === null) && keep) {
+      merged.prix = num(keep.prix);
+    }
+    await upsertStockLine(pharmacy.id, medicineId, merged, ctx.user.email);
+    result.updated += 1;
+  }
+  res.json(result);
+}));
+
+app.post('/api/pharmacist/stock/import', requireAuth, h(async (req, res) => {
+  const ctx = await loadContext(req);
+  if (!ctx) return res.status(401).json({ error: 'Compte introuvable' });
+  const { pharmacy, error } = await assertPharmacyAccess(ctx, req.body.pharmacy_id);
+  if (error) return res.status(error[0]).json({ error: error[1] });
+
+  const rows = Array.isArray(req.body.rows) ? req.body.rows.slice(0, 1000) : null;
+  if (!rows || rows.length === 0) {
+    return res.status(400).json({ error: 'Fichier vide ou invalide' });
+  }
+
+  const medicines = await query('SELECT * FROM medicines');
+  const byId = new Map(medicines.map((m) => [m.id, m]));
+  const norm = (s) => String(s || '').trim().toLowerCase();
+  const byName = new Map();
+  const byDci = new Map();
+  for (const m of medicines) {
+    if (!byName.has(norm(m.nom_commercial))) byName.set(norm(m.nom_commercial), m);
+    if (!byDci.has(norm(m.dci))) byDci.set(norm(m.dci), m);
+  }
+  const resolve = (row) => {
+    const id = idParam(row.medicine_id);
+    if (id && byId.has(id)) return byId.get(id);
+    const name = norm(row.nom_commercial || row.nom || row.medicine || row.dci);
+    return byName.get(name) || byDci.get(name) || null;
+  };
+
+  // Champ vide = conserver la valeur actuelle.
+  const current = new Map(
+    (await query('SELECT medicine_id, quantite, prix FROM pharmacy_medicines WHERE pharmacy_id = ?', [pharmacy.id]))
+      .map((r) => [r.medicine_id, r])
+  );
+
+  const result = { updated: 0, skipped: 0, errors: [] };
+  for (const row of rows) {
+    const ref = row.nom_commercial || row.nom || row.medicine_id || '?';
+    const check = validateStockInput(row);
+    const medicine = resolve(row);
+    if (check.error || !medicine) {
+      result.errors.push({ reference: String(ref), error: check.error || 'Médicament introuvable' });
+      continue;
+    }
+    const keep = current.get(medicine.id);
+    const merged = { ...check.data };
+    if ((row.quantite === '' || row.quantite === undefined || row.quantite === null) && keep) {
+      merged.quantite = num(keep.quantite);
+    }
+    if ((row.prix === '' || row.prix === undefined || row.prix === null) && keep) {
+      merged.prix = num(keep.prix);
+    }
+    await upsertStockLine(pharmacy.id, medicine.id, merged, ctx.user.email);
+    result.updated += 1;
+  }
+  result.skipped = rows.length - result.updated - result.errors.length;
+  res.json(result);
+}));
+
+app.get('/api/pharmacist/stock-history', requireAuth, h(async (req, res) => {
+  const ctx = await loadContext(req);
+  if (!ctx) return res.status(401).json({ error: 'Compte introuvable' });
+  const pharmacyId = idParam(req.query.pharmacy_id);
+  if (!pharmacyId) return res.status(400).json({ error: 'Pharmacie invalide' });
+  const { pharmacy, error } = await assertPharmacyAccess(ctx, pharmacyId);
+  if (error) return res.status(error[0]).json({ error: error[1] });
+
+  const rows = await query(
+    `SELECT sh.*, m.nom_commercial, m.dci
+     FROM stock_history sh
+     JOIN medicines m ON m.id = sh.medicine_id
+     WHERE sh.pharmacy_id = ?
+     ORDER BY sh.created_at DESC, sh.id DESC
+     LIMIT 100`,
+    [pharmacy.id]
+  );
+  res.json(rows);
+}));
+
+app.get('/api/pharmacist/pharmacies/:id/stock.csv', requireAuth, h(async (req, res) => {
+  const ctx = await loadContext(req);
+  if (!ctx) return res.status(401).json({ error: 'Compte introuvable' });
+  const { pharmacy, error } = await assertPharmacyAccess(ctx, req.params.id);
+  if (error) return res.status(error[0]).json({ error: error[1] });
+
+  const rows = await query(
+    `SELECT pm.statut, pm.quantite, pm.prix, pm.derniere_maj,
+            m.id AS medicine_id, m.nom_commercial, m.dci, m.forme, m.dosage
+     FROM pharmacy_medicines pm
+     JOIN medicines m ON m.id = pm.medicine_id
+     WHERE pm.pharmacy_id = ?
+     ORDER BY m.nom_commercial`,
+    [pharmacy.id]
+  );
+
+  const header = 'medicine_id;nom_commercial;dci;forme;dosage;statut;quantite;prix;derniere_maj';
+  const lines = rows.map((r) =>
+    [
+      r.medicine_id, r.nom_commercial, r.dci, r.forme, r.dosage,
+      r.statut, r.quantite, r.prix, r.derniere_maj,
+    ].map(csvCell).join(';')
+  );
+  const csv = [header, ...lines].join('\r\n');
+
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="stock-${pharmacy.id}.csv"`
+  );
+  res.send('﻿' + csv);
+}));
+
+// ---------- Notifications ----------
+app.get('/api/notifications', requireAuth, h(async (req, res) => {
+  const [rows, countRows] = await Promise.all([
+    query(
+      `SELECT n.*, p.nom AS pharmacy_nom
+       FROM notifications n
+       LEFT JOIN pharmacies p ON p.id = n.pharmacy_id
+       WHERE n.user_id = ?
+       ORDER BY n.created_at DESC, n.id DESC
+       LIMIT 50`,
+      [req.user.sub]
+    ),
+    query('SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND is_read = 0', [
+      req.user.sub,
+    ]),
+  ]);
+  res.json({
+    notifications: rows.map((n) => ({ ...n, is_read: !!n.is_read })),
+    unread: Number(countRows[0]?.count || 0),
+  });
+}));
+
+app.post('/api/notifications/read-all', requireAuth, h(async (req, res) => {
+  await query('UPDATE notifications SET is_read = 1 WHERE user_id = ? AND is_read = 0', [
+    req.user.sub,
+  ]);
+  res.json({ ok: true });
+}));
+
+app.post('/api/notifications/:id/read', requireAuth, h(async (req, res) => {
+  const id = idParam(req.params.id);
+  if (!id) return res.status(400).json({ error: 'Notification invalide' });
+  await query('UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?', [
+    id,
+    req.user.sub,
+  ]);
+  res.json({ ok: true });
 }));
 
 app.post('/api/admin/assign', requireAuth, requireAdmin, h(async (req, res) => {
   const pharmacyId = idParam(req.body.pharmacy_id);
   const target = String(req.body.email || '').trim().toLowerCase();
   if (!pharmacyId) return res.status(400).json({ error: 'Pharmacie invalide' });
-  const pharmacy = await queryOne('SELECT id FROM pharmacies WHERE id = ?', [pharmacyId]);
+  const pharmacy = await queryOne('SELECT id, nom FROM pharmacies WHERE id = ?', [pharmacyId]);
   if (!pharmacy) return res.status(404).json({ error: 'Pharmacie introuvable' });
   if (!target.includes('@') || target.length < 5) {
     return res.status(400).json({ error: 'E-mail invalide' });
   }
   await query('UPDATE pharmacies SET owner_email = ? WHERE id = ?', [target, pharmacyId]);
+  await notifyByEmail(target, {
+    type: 'assign',
+    message: `Vous êtes désormais rattaché à la pharmacie ${pharmacy.nom}.`,
+    pharmacyId,
+  });
   res.json({ ok: true, owner_email: target });
 }));
 
